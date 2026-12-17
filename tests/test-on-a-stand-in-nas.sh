@@ -327,7 +327,7 @@ test_schedule_in_force() {
 
     tank
     start -e SLEEP_AFTER=never -e SLEEP_SCHEDULE=$'mon-fri 3s\nsat,sun 3s'
-    check "a schedule: each rule is said at the start" test "$(logs | grep -cE ' schedule: (mon-fri|sat,sun) 3s$')" = 2
+    check "a schedule: each rule is said at the start" said ' schedule: (mon-fri|sat,sun) 3s$' 2
     check "a schedule: the start line says a pool sleeps only when a rule says" said ' started: log level normal, a look every 1s, a pool sleeps only when a rule says, once awake for 1s, at most 12 times a day$'
     check "a schedule: says which rule is in force for the pool" said ' tank: in force now: (mon-fri|sat,sun) 3s$'
     check "a schedule: the pool sleeps after the time its rule gives" said ' put its 2 disks to sleep$'
