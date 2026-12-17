@@ -1,0 +1,77 @@
+---
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # a tag is only released if the image built from it passes its tests
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+      packages: write # ghcr.io image push
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release notes list the commits since the last tag
+          persist-credentials: false
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # built for amd64 only, which is what TrueNAS runs on and what the runner is, so a plain build does.
+      # tags as the other repos have them: v1.2.3, v1.2 and latest (the last two skipped for prereleases such as v1.2.3-rc1)
+      - name: build and push the image
+        env:
+          IMAGE: ghcr.io/katbyte/zfs-sleep-pool-when-idle
+          TAG: ${{ github.ref_name }}
+        run: |
+          make docker IMAGE="$IMAGE:$TAG" GIT_VERSION="$TAG"
+          case "$TAG" in
+            *-*) echo "prerelease: only $TAG is pushed" ;;
+            *) docker tag "$IMAGE:$TAG" "$IMAGE:${TAG%.*}" && docker tag "$IMAGE:$TAG" "$IMAGE:latest" ;;
+          esac
+          docker push --all-tags "$IMAGE"
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        # the notes the other repos' releases carry: each commit since the last tag, leaving out version bumps and merges of main
+        run: |
+          previous=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          { echo "## Changelog"; git log --format='* %H %s' ${previous:+"$previous.."}"$TAG" | grep -v -e '^\* [0-9a-f]* Bump ' -e 'merge main' || true; } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+  # the image scan (image-scan.yaml) goes red on main when the published image has a known vulnerability, and only a release can clear it.
+  # rerun the failed jobs of the scan runs on main's head so the red check runs are replaced in place
+  rescan:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # rerun workflow jobs
+    steps:
+      - name: rerun the failed image scan jobs on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          runs=$(gh run list -w image-scan.yaml -c "$head" --json databaseId,conclusion --jq '.[] | select(.conclusion == "failure") | .databaseId')
+          if [ -z "$runs" ]; then echo "no failed image scan on main ($head), nothing to rerun"; exit 0; fi
+          for run in $runs; do echo "rerunning failed jobs of $run"; gh run rerun "$run" --failed; done

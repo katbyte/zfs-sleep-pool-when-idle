@@ -1,0 +1,66 @@
+---
+# Scans the image for known vulnerabilities in the alpine packages it carries. Two jobs so the red X on main says what to do: `release` scans
+# the last published image (what a NAS is running, so red means cut a release) and `main` scans a fresh build of this commit (what the next
+# release would ship, so red means move the base image on).
+name: Image Vulnerability Scan
+on:
+  push:
+    branches: [ 'main' ]
+  schedule:
+    - cron: '23 5 * * 1' # weekly, so new advisories against an unchanged image still turn main red
+  workflow_dispatch: # release.yaml reruns the failed jobs of the latest run on main once a release publishes
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: released image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # pull the released image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # nothing to scan until the first release
+      - name: Look for a release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view >/dev/null 2>&1; then echo "found=true" >> "$GITHUB_OUTPUT"; else echo "no release yet, nothing to scan"; fi
+      # unfixed findings are skipped because nothing can clear them; anything else triaged out goes in .github/trivyignore with a reason
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        if: steps.release.outputs.found == 'true'
+        with:
+          scan-type: image
+          image-ref: ghcr.io/katbyte/zfs-sleep-pool-when-idle:latest
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .github/trivyignore
+          exit-code: 1
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+
+  main:
+    name: build of main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make docker
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: zfs-sleep-pool-when-idle
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .github/trivyignore
+          exit-code: 1

@@ -1,0 +1,7 @@
+.claude/
+.DS_Store
+.idea/
+.tools/bin/
+.tools/venv/
+.tools/npm/
+__pycache__/

@@ -1,0 +1,4 @@
+*
+!zfs-sleep-pool-when-idle.sh
+!schedule.sh
+!entrypoint.sh

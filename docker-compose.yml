@@ -1,0 +1,24 @@
+---
+# Puts a ZFS pool's spinning disks to sleep once the whole pool has been quiet for a while. In the TrueNAS web interface: Apps, Discover Apps,
+# Install via YAML, paste this and name your pool.
+# It asks the NAS about its pools and tells its disks to sleep, so it has to reach outside its container: that is what privileged and
+# pid: host are for. `docker logs zfs-sleep-pool-when-idle` says what it did.
+services:
+  zfs-sleep-pool-when-idle:
+    image: ghcr.io/katbyte/zfs-sleep-pool-when-idle:latest
+    container_name: zfs-sleep-pool-when-idle
+    privileged: true
+    pid: host
+    restart: unless-stopped
+    environment:
+      POOLS: tank # the pools to watch, by name. no other pool is touched
+      WATCH_ONLY: "true" # says what it would do and stops no disk. run it this way for a day, then set it to false
+      # SLEEP_AFTER: 30m # how long a pool has to be quiet before it sleeps, or never
+      # AWAKE_AT_LEAST: 30m # a pool that has woken stays awake at least this long
+      # CHECK_EVERY: 1m # how often it looks
+      # LOG_LEVEL: normal # normal says each sleep and each wake, verbose every look as well, quiet only the start, silent nothing
+      # a different quiet time by day and hour. the first rule that covers the moment wins, and SLEEP_AFTER covers the rest
+      # SLEEP_SCHEDULE: |
+      #   mon-fri 18:00-23:00 60m
+      #   sat,sun 08:00-23:00 60m
+      #   01:00-05:00 never

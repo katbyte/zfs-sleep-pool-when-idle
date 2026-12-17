@@ -1,0 +1,35 @@
+name: Workflow Action Lint
+
+# Lints .github/workflows/ with actionlint (expression/context errors, shellcheck on run: blocks, action input validation).
+# make builds katbyte/actionlint, the fork the other repos use, at the version pinned in the makefile; its config lives in .github/actionlint.yaml.
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [ 'main' ]
+  pull_request:
+    types: ['opened', 'synchronize']
+    paths:
+      - '.github/workflows/**'
+      - '.github/actionlint*'
+      - 'makefile'
+
+concurrency:
+  group: 'workflow-actionlint-${{ github.head_ref || github.ref }}'
+  cancel-in-progress: true
+
+jobs:
+  workflow-actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the problem matcher turns actionlint's file:line:col output into inline PR annotations
+      - name: Register actionlint problem matcher
+        run: echo "::add-matcher::.github/actionlint-matcher.json"
+      # the make target builds actionlint with the runner's go and runs it with the pinned shellcheck, so the shell steps are checked too
+      - name: Run actionlint (with shellcheck) on workflow files
+        run: make actionlint

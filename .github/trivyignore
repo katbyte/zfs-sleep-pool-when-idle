@@ -1,0 +1,2 @@
+# Advisories triaged out of image-scan.yaml, one ID per line with the reason above it. Findings with no fixed version are already skipped by
+# the workflow, so this is only for fixable findings in packages the scripts never use. Remove an entry once the base image moves past it.

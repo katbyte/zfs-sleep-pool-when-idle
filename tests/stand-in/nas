@@ -1,0 +1,65 @@
+#!/bin/sh
+# Sets up the stand-in NAS for a test: its disks, its pools and what happens to them. The disks are files where the kernel would show real ones.
+#   nas reset                             no disks, no pools, nothing remembered
+#   nas disk <name> spinning|ssd [make]   a disk, awake. the make is ATA for a SATA disk, which is what it is unless said
+#   nas pool <name> <disk>...             a pool of those disks
+#   nas io <reads> <writes> <disk>...     that much is read from and written to each disk, which wakes it
+#   nas wake <disk>                       the disk wakes with nothing read or written
+#   nas scrub <pool>                      a scrub is running on the pool
+#   nas test <disk>                       a SMART self-test is running on the disk
+#   nas refuse <disk>                     the disk will not be put to sleep
+#   nas zone <name>                       the NAS's time zone
+set -eu
+
+what=$1
+shift
+
+case "$what" in
+    reset)
+        rm -rf /sys/block/* /sys/class/block/* /fake /var/log/hdparm.log /run/zfs-sleep-pool-when-idle
+        mkdir -p /fake/pools /fake/state /fake/part /fake/testing /fake/refuses
+        ;;
+    disk)
+        case "$1" in
+            nvme*) part=${1}p2 ;;
+            *) part=${1}2 ;;
+        esac
+
+        mkdir -p "/sys/block/$1/queue" "/sys/block/$1/device" "/sys/block/$1/$part"
+        if [ "$2" = spinning ]; then echo 1 > "/sys/block/$1/queue/rotational"; else echo 0 > "/sys/block/$1/queue/rotational"; fi
+        printf '%-8s\n' "${3:-ATA}" > "/sys/block/$1/device/vendor"
+        echo "    4100        0   328000     5200      910        0    72800     3100        0     7000     8300        0        0        0        0      120      400" > "/sys/block/$1/stat"
+        echo 2 > "/sys/block/$1/$part/partition"
+        ln -s "/sys/block/$1" "/sys/class/block/$1"
+        ln -s "/sys/block/$1/$part" "/sys/class/block/$part"
+
+        echo active/idle > "/fake/state/$1"
+        echo "$part" > "/fake/part/$1"
+        ;;
+    pool)
+        name=$1
+        shift
+
+        {
+            printf '  pool: %s\n state: ONLINE\n  scan: scrub repaired 0B in 05:12:31 with 0 errors on Sun Dec 13 05:12:33 2026\nconfig:\n\n' "$name"
+            printf '\tNAME           STATE     READ WRITE CKSUM\n\t%s           ONLINE       0     0     0\n\t  raidz2-0     ONLINE       0     0     0\n' "$name"
+            for disk in "$@"; do printf '\t    /dev/%s  ONLINE       0     0     0\n' "$(cat "/fake/part/$disk")"; done
+            printf '\nerrors: No known data errors\n'
+        } > "/fake/pools/$name"
+        ;;
+    io)
+        reads=$1 writes=$2
+        shift 2
+
+        for disk in "$@"; do
+            # moved into place, so a look never reads a half-written count
+            awk -v r="$reads" -v w="$writes" '{ $1 += r; $5 += w; print }' "/sys/block/$disk/stat" > "/sys/block/$disk/stat.new" && mv "/sys/block/$disk/stat.new" "/sys/block/$disk/stat"
+            echo active/idle > "/fake/state/$disk"
+        done
+        ;;
+    wake) echo active/idle > "/fake/state/$1" ;;
+    scrub) sed -i 's/^  scan: .*/  scan: scrub in progress since Wed Dec 16 02:00:01 2026/' "/fake/pools/$1" ;;
+    test) touch "/fake/testing/$1" ;;
+    refuse) touch "/fake/refuses/$1" ;;
+    zone) ln -sf "/usr/share/zoneinfo/$1" /etc/localtime ;;
+esac

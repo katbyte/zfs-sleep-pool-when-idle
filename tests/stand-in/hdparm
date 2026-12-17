@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for hdparm on the stand-in NAS. -C says whether a disk is asleep, from /fake/state. -y puts it to sleep, unless the disk is one
+# that refuses, and every disk asked is written to /var/log/hdparm.log.
+disk=${2#/dev/}
+
+case "$1" in
+    -C)
+        printf '\n%s:\n drive state is:  %s\n' "$2" "$(cat "/fake/state/$disk")"
+        ;;
+    -y)
+        echo "$disk" >> /var/log/hdparm.log
+        printf '\n%s:\n issuing standby command\n' "$2"
+
+        if [ -e "/fake/refuses/$disk" ]; then
+            echo " HDIO_DRIVE_CMD(standby) failed: Input/output error"
+            exit 5
+        fi
+
+        echo standby > "/fake/state/$disk"
+        ;;
+esac
