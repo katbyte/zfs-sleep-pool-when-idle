@@ -1,7 +1,28 @@
 #!/bin/sh
-# Stands in for smartctl -n standby -c on the stand-in NAS: a sleeping disk is not asked, and a disk under /fake/testing is running a self-test.
+# Stands in for smartctl -n standby on the stand-in NAS: a sleeping disk is not asked, and a disk under /fake/testing is running a self-test.
+# With -d scsi it answers as a SAS disk does: -i says nothing more, and -l selftest gives the self-test log.
 for disk; do :; done
 disk=${disk#/dev/}
+
+case " $* " in
+    *" -d scsi "*)
+        if [ "$(cat "/fake/state/$disk")" = standby ]; then
+            echo "Device is in STANDBY BY COMMAND mode, exit(2)"
+            exit 2
+        fi
+
+        case " $* " in
+            *" -l selftest "*)
+                echo "SMART Self-test log"
+                echo "Num  Test              Status                 segment  LifeTime  LBA_first_err [SK ASC ASQ]"
+                [ ! -e "/fake/testing/$disk" ] || echo "# 1  Background long   Self test in progress ...   -     NOW                 - [-   -    -]"
+                echo "# 2  Background long   Completed                   -   40112                 - [-   -    -]"
+                ;;
+        esac
+
+        exit 0
+        ;;
+esac
 
 if [ "$(cat "/fake/state/$disk")" = standby ]; then
     echo "Device is in STANDBY mode, exit(2)"

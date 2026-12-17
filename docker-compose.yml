@@ -1,8 +1,8 @@
 ---
-# Puts a ZFS pool's spinning disks to sleep once the whole pool has been quiet for a while. In the TrueNAS web interface: Apps, Discover Apps,
-# Install via YAML, paste this and name your pool.
-# It asks the NAS about its pools and tells its disks to sleep, so it has to reach outside its container: that is what privileged and
-# pid: host are for. `docker logs zfs-sleep-pool-when-idle` says what it did.
+# Puts a ZFS pool's spinning disks to sleep once the whole pool has been idle for a while. For any Linux machine with ZFS and docker: name your
+# pool below and run `docker compose up -d`. On TrueNAS: Apps, Discover Apps, Install via YAML, and paste this.
+# It asks the machine about its pools and tells its disks to sleep, so it has to reach outside its container: that is what privileged and
+# pid: host are for. The machine itself needs hdparm and smartctl. `docker logs zfs-sleep-pool-when-idle` says what it did.
 services:
   zfs-sleep-pool-when-idle:
     image: ghcr.io/katbyte/zfs-sleep-pool-when-idle:latest
@@ -13,12 +13,15 @@ services:
     environment:
       POOLS: tank # the pools to watch, by name. no other pool is touched
       WATCH_ONLY: "true" # says what it would do and stops no disk. run it this way for a day, then set it to false
-      # SLEEP_AFTER: 30m # how long a pool has to be quiet before it sleeps, or never
+      # SLEEP_AFTER: 30m # how long a pool has to be idle before it sleeps, or never
       # AWAKE_AT_LEAST: 30m # a pool that has woken stays awake at least this long
+      # STOPS_A_DAY: 12 # the most times a pool is put to sleep in a day
       # CHECK_EVERY: 1m # how often it looks
+      # TRACE_WAKES: "false" # true has the kernel note which programs touch a sleeping pool, and the wake says who
+      # STOP_SAS: "false" # true also stops SAS disks. try it on one spare disk first: see the README
       # LOG_LEVEL: normal # normal says each sleep and each wake, verbose every look as well, quiet only the start, silent nothing
-      # a different quiet time by day and hour. the first rule that covers the moment wins, and SLEEP_AFTER covers the rest
+      # a different idle time by pool, day and hour. the first rule that covers the pool and the moment wins, and SLEEP_AFTER covers the rest
       # SLEEP_SCHEDULE: |
-      #   mon-fri 18:00-23:00 60m
-      #   sat,sun 08:00-23:00 60m
+      #   backup: 10m
+      #   tank: mon-fri 18:00-23:00 60m
       #   01:00-05:00 never

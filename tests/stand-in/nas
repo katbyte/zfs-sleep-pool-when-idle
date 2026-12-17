@@ -4,6 +4,9 @@
 #   nas disk <name> spinning|ssd [make]   a disk, awake. the make is ATA for a SATA disk, which is what it is unless said
 #   nas pool <name> <disk>...             a pool of those disks
 #   nas io <reads> <writes> <disk>...     that much is read from and written to each disk, which wakes it
+#   nas dataset <pool> <reads> <writes> <name>   a dataset of the pool is read and written that many times. the first time makes it
+#   nas next <any of these>               put off until the next look, so that several things can happen between the same two looks
+#   nas trace <pool> login|zfs            the kernel has noted who touched the pool: a web login's worth of programs, or only ZFS's own threads
 #   nas wake <disk>                       the disk wakes with nothing read or written
 #   nas scrub <pool>                      a scrub is running on the pool
 #   nas test <disk>                       a SMART self-test is running on the disk
@@ -16,8 +19,17 @@ shift
 
 case "$what" in
     reset)
-        rm -rf /sys/block/* /sys/class/block/* /fake /var/log/hdparm.log /run/zfs-sleep-pool-when-idle
-        mkdir -p /fake/pools /fake/state /fake/part /fake/testing /fake/refuses
+        rm -rf /sys/block/* /sys/class/block/* /sys/kernel/tracing/* /fake /var/log/hdparm.log /var/log/sg_start.log /run/zfs-sleep-pool-when-idle
+        mkdir -p /fake/pools /fake/state /fake/part /fake/testing /fake/refuses /fake/kstat
+
+        # the kernel's tracing, as plain files. the kernel fills in a new trace buffer by itself, so the ones the tests use are made here
+        touch /sys/kernel/tracing/kprobe_events
+        for pool in tank other data; do
+            for event in block/block_bio_queue zfs_sleep/missed zfs_sleep/changed; do
+                mkdir -p "/sys/kernel/tracing/instances/zfs-sleep-$pool/options" "/sys/kernel/tracing/instances/zfs-sleep-$pool/events/$event"
+                echo 0 > "/sys/kernel/tracing/instances/zfs-sleep-$pool/events/$event/enable"
+            done
+        done
         ;;
     disk)
         case "$1" in
@@ -25,7 +37,12 @@ case "$what" in
             *) part=${1}2 ;;
         esac
 
-        mkdir -p "/sys/block/$1/queue" "/sys/block/$1/device" "/sys/block/$1/$part"
+        mkdir -p "/sys/block/$1/queue" "/sys/block/$1/device/scsi_disk/0:0:0:0" "/sys/block/$1/$part"
+        echo 0 > "/sys/block/$1/device/scsi_disk/0:0:0:0/allow_restart"
+        # the two numbers the kernel knows a disk by: 8:0 for the first made, 8:16 for the next
+        count=$(cat /fake/disks 2>/dev/null || echo 0)
+        echo $((count + 1)) > /fake/disks
+        echo "8:$((count * 16))" > "/sys/block/$1/dev"
         if [ "$2" = spinning ]; then echo 1 > "/sys/block/$1/queue/rotational"; else echo 0 > "/sys/block/$1/queue/rotational"; fi
         printf '%-8s\n' "${3:-ATA}" > "/sys/block/$1/device/vendor"
         echo "    4100        0   328000     5200      910        0    72800     3100        0     7000     8300        0        0        0        0      120      400" > "/sys/block/$1/stat"
@@ -56,6 +73,32 @@ case "$what" in
             awk -v r="$reads" -v w="$writes" '{ $1 += r; $5 += w; print }' "/sys/block/$disk/stat" > "/sys/block/$disk/stat.new" && mv "/sys/block/$disk/stat.new" "/sys/block/$disk/stat"
             echo active/idle > "/fake/state/$disk"
         done
+        ;;
+    dataset)
+        file="/fake/kstat/$1/objset-0x$(echo "$4" | cksum | cut -d' ' -f1)"
+        mkdir -p "/fake/kstat/$1"
+        [ -e "$file" ] || printf '31 1 0x01 7 2160 5214787391 73405258558961\nname                            type data\ndataset_name                    7    %s\nwrites                          4    409570\nnwritten                        4    2063419969\nreads                           4    22108699\nnread                           4    63067280992\nnunlinks                        4    13849\nnunlinked                       4    13848\n' "$4" > "$file"
+
+        awk -v r="$2" -v w="$3" '$1 == "reads" { $3 += r } $1 == "writes" { $3 += w } { print }' "$file" > "$file.new" && mv "$file.new" "$file"
+        ;;
+    next) echo "nas $*" >> /fake/next ;;
+    trace)
+        # as the kernel writes it. process 1 is there to be asked its full name, and the two with numbers no process can have are not
+        {
+            printf '# tracer: nop\n#\n#           TASK-PID     CPU#  |||||  TIMESTAMP  FUNCTION\n'
+
+            if [ "$2" = login ]; then
+                printf '       asyncio_0-4194998 [003] ..... 12345.678901: missed: (zio_read+0x0/0x150 [zfs]) pool="%s"\n' "$1"
+                printf '      z_rd_int_1-1701    [001] ..... 12345.679950: block_bio_queue: 8,16 R 12345678 + 8 [z_rd_int_1]\n'
+                printf '       asyncio_0-4194998 [003] ..... 12345.688901: missed: (zio_read+0x0/0x150 [zfs]) pool="%s"\n' "$1"
+                printf '   (udev-worker)-1       [000] ..... 12345.700000: block_bio_queue: 8,32 RA 2048 + 8 [(udev-worker)]\n'
+                printf '     my-backup-2-4194999 [002] ..... 12345.900000: changed: (dmu_tx_create+0x0/0x60 [zfs]) pool="%s"\n' "$1"
+                printf '        txg_sync-1650    [001] ..... 12346.100000: block_bio_queue: 8,16 WS 999 + 8 [txg_sync]\n'
+            else
+                printf '      z_rd_int_1-1701    [001] ..... 12345.679950: block_bio_queue: 8,16 R 12345678 + 8 [z_rd_int_1]\n'
+                printf '      z_rd_int_0-1700    [001] ..... 12345.679990: block_bio_queue: 8,32 R 12345678 + 8 [z_rd_int_0]\n'
+            fi
+        } >> "/sys/kernel/tracing/instances/zfs-sleep-$1/trace"
         ;;
     wake) echo active/idle > "/fake/state/$1" ;;
     scrub) sed -i 's/^  scan: .*/  scan: scrub in progress since Wed Dec 16 02:00:01 2026/' "/fake/pools/$1" ;;

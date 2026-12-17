@@ -67,6 +67,32 @@ docker: ## Build the container image with version info from git
 	@echo "==> building docker image..."
 	docker build --build-arg VERSION=$(GIT_VERSION) --build-arg COMMIT=$(GIT_COMMIT) -t $(IMAGE) . || docker build --build-arg REGISTRY=docker.io/library --build-arg VERSION=$(GIT_VERSION) --build-arg COMMIT=$(GIT_COMMIT) -t $(IMAGE) .
 
+# every architecture alpine comes in. it needs buildx, and qemu to run the ones this machine is not, which the workflows set up.
+# the annotations say for the set what the Dockerfile's labels say for each image: ghcr.io takes its description and its repository from them
+PLATFORMS?=linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64,linux/ppc64le,linux/riscv64,linux/s390x
+TAGS?=$(IMAGE)
+PUSH_ARGS=$(foreach tag,$(TAGS),-t $(tag)) --annotation "index:org.opencontainers.image.title=zfs-sleep-pool-when-idle" --annotation "index:org.opencontainers.image.description=Puts a ZFS pool's spinning disks to sleep once the whole pool has been idle for a while" --annotation "index:org.opencontainers.image.source=https://github.com/katbyte/zfs-sleep-pool-when-idle" --annotation "index:org.opencontainers.image.version=$(GIT_VERSION)" --annotation "index:org.opencontainers.image.revision=$(GIT_COMMIT)" --annotation "index:org.opencontainers.image.licenses=AGPL-3.0-only" --push
+BUILDX_ARGS=--platform $(PLATFORMS) --build-arg VERSION=$(GIT_VERSION) --build-arg COMMIT=$(GIT_COMMIT) $(if $(PUSH),$(PUSH_ARGS))
+docker-all: ## Build the image for every architecture in PLATFORMS; PUSH=1 also pushes it, under each name in TAGS
+	@echo "==> building docker image for $(PLATFORMS)..."
+	docker buildx build $(BUILDX_ARGS) . || docker buildx build --build-arg REGISTRY=docker.io/library $(BUILDX_ARGS) .
+
+# for a machine without docker: the scripts, a systemd service that runs them, and its settings, which are left alone if they are already there
+SHARE=$(DESTDIR)/usr/local/share/zfs-sleep-pool-when-idle
+UNIT=$(DESTDIR)/etc/systemd/system/zfs-sleep-pool-when-idle.service
+SETTINGS=$(DESTDIR)/etc/default/zfs-sleep-pool-when-idle
+install: ## Install as a systemd service on this machine, to run without docker (as root)
+	@echo "==> installing to $(SHARE)..."
+	install -d $(SHARE) $(dir $(UNIT)) $(dir $(SETTINGS))
+	install -m 755 entrypoint.sh schedule.sh trace.sh zfs-sleep-pool-when-idle.sh $(SHARE)/
+	sed -e 's/@VERSION@/$(GIT_VERSION)/' -e 's/@COMMIT@/$(GIT_COMMIT)/' systemd/zfs-sleep-pool-when-idle.service > $(UNIT)
+	[ -e $(SETTINGS) ] || install -m 644 systemd/zfs-sleep-pool-when-idle.env $(SETTINGS)
+	@echo "==> name your pool in $(SETTINGS), then: systemctl daemon-reload && systemctl enable --now zfs-sleep-pool-when-idle"
+
+uninstall: ## Remove the systemd service and the scripts from this machine, leaving its settings (as root)
+	-systemctl disable --now zfs-sleep-pool-when-idle
+	rm -rf $(SHARE) $(UNIT)
+
 tools: $(ACTIONLINT) $(MARKDOWNLINT) $(SHELLCHECK) $(TYPOS) $(YAMLLINT) $(ZIZMOR) ## Install all pinned dev tools into .tools/bin
 
 ##@ Testing
@@ -108,4 +134,4 @@ markdownlint: $(MARKDOWNLINT) ## Check the repo's markdown with markdownlint (co
 
 check-all: test actionlint zizmor yamllint shellcheck typos markdownlint ## Run the tests and all linters
 
-.PHONY: help docker tools test actionlint yamllint shellcheck zizmor typos typos-fix markdownlint check-all
+.PHONY: help docker docker-all install uninstall tools test actionlint yamllint shellcheck zizmor typos typos-fix markdownlint check-all

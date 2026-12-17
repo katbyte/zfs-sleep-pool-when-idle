@@ -1,8 +1,9 @@
 #!/bin/sh
-# One look at each pool named in POOLS, on the NAS itself, as root. A pool whose spinning disks have all gone SLEEP_AFTER seconds with nothing read
-# or written is put to sleep, all its disks together. What the last look saw is kept in /run.
-# It says when a pool sleeps, when it wakes and which disks were read or written. VERBOSE=1 says what every look saw, and WATCH_ONLY=1 says what
-# it would do and stops no disk.
+# One look at each pool named in POOLS, on the machine itself, as root. A pool whose spinning disks have all gone SLEEP_AFTER seconds with nothing
+# read or written is put to sleep, all its disks together. What the last look saw is kept in /run.
+# It says when a pool sleeps, when it wakes, which disks were read or written and which datasets were used. VERBOSE=1 says what every look saw,
+# WATCH_ONLY=1 says what it would do and stops no disk, STOP_SAS=1 lets it stop a disk that is not SATA, and TRACE_WAKES=1 has the kernel
+# note which programs touch a sleeping pool, which needs trace.sh run in front of this.
 set -u
 
 state=/run/zfs-sleep-pool-when-idle
@@ -10,7 +11,13 @@ after="${SLEEP_AFTER:-1800}"
 awake="${AWAKE_AT_LEAST:-1800}"
 watch="${WATCH_ONLY:-0}"
 verbose="${VERBOSE:-0}"
+sas="${STOP_SAS:-0}"
+trace="${TRACE_WAKES:-0}"
+most="${STOPS_A_DAY:-12}"
 now=$(date +%s)
+
+# where ZFS keeps its counts for each dataset. the tests point this at made-up files, as nothing can be put under /proc
+kstats="${ZFS_KSTATS:-/proc/spl/kstat/zfs}"
 
 # span 5400 -> "1 h 30 m"
 span() {
@@ -40,7 +47,7 @@ disks_of() {
     done | sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 
-# how many reads and writes each disk has finished since the NAS started, a line a disk: "sda 1200 340". asking a disk how it is does not count
+# how many reads and writes each disk has finished since the machine started, a line a disk: "sda 1200 340". asking a disk how it is does not count
 counts_of() {
     for disk in "$@"; do
         awk -v disk="$disk" '{ print disk, $1, $5 }' "/sys/block/$disk/stat"
@@ -60,14 +67,72 @@ moved() {
         END { for (i = 1; i <= n; i++) printf "%s%s on%s", (i > 1 ? "; " : ""), order[i], who[order[i]] }' "$1" -
 }
 
+# how often each dataset of a pool has been read and written since it was mounted, a line a dataset: "410 22 tank/media". these count what
+# programs asked for, so a read that was answered from memory counts too
+datasets_of() {
+    set -- "$kstats/$1"/objset-*
+    [ -e "$1" ] || return 0
+
+    awk 'function out() { if (name != "") print reads + 0, writes + 0, name; name = ""; reads = 0; writes = 0 }
+        FNR == 1 { out() }
+        $1 == "dataset_name" { name = $0; sub(/^dataset_name +[0-9]+ +/, "", name) }
+        $1 == "reads" { reads = $3 }
+        $1 == "writes" { writes = $3 }
+        END { out() }' "$@"
+}
+
+# the datasets used since the counts kept in a file, given the counts now, busiest first: "tank/media (40 reads, 2 writes), tank/apps (0 reads, 3 writes)"
+used() {
+    awk 'function name_of(  n) { n = $0; sub(/^[0-9]+ [0-9]+ /, "", n); return n }
+        NR == FNR { reads[name_of()] = $1; writes[name_of()] = $2; next }
+        {
+            n = name_of(); r = $1 - reads[n]; w = $2 - writes[n]
+            if (r < 0) r = $1
+            if (w < 0) w = $2
+            if (r + w > 0) print r + w, n " (" r (r == 1 ? " read" : " reads") ", " w (w == 1 ? " write" : " writes") ")"
+        }' "$1" - | sort -rn | awk '{ sub(/^[0-9]+ /, "") }
+        NR <= 8 { printf "%s%s", (NR > 1 ? ", " : ""), $0 }
+        NR > 8 { more++ }
+        END { if (more) printf " and %d more", more }'
+}
+
+# only a SATA disk is stopped unless STOP_SAS is on. the kernel gives every SATA disk's maker as ATA
+sata() { grep -q '^ATA' "/sys/block/$1/device/vendor" 2>/dev/null; }
+
 # asked in a way that does not wake it
-asleep() { hdparm -C "/dev/$1" 2>/dev/null | grep -qE 'standby|sleeping'; }
+asleep() {
+    if sata "$1"; then
+        hdparm -C "/dev/$1" 2>/dev/null | grep -qE 'standby|sleeping'
+    else
+        smartctl -d scsi -n standby -i "/dev/$1" 2>/dev/null | grep -qE 'Device is in .*(STANDBY|SLEEP)'
+    fi
+}
 
 # a disk that is asleep is not asked, and is not running one
-testing() { smartctl -n standby -c "/dev/$1" 2>/dev/null | grep -q 'Self-test routine in progress'; }
+testing() {
+    if sata "$1"; then
+        smartctl -n standby -c "/dev/$1" 2>/dev/null | grep -q 'Self-test routine in progress'
+    else
+        smartctl -d scsi -n standby -l selftest "/dev/$1" 2>/dev/null | grep -q 'Self test in progress'
+    fi
+}
 
-# only a SATA disk is stopped: hdparm's command is the one known to let a disk wake by itself at the next read
-sata() { grep -q '^ATA' "/sys/block/$1/device/vendor" 2>/dev/null; }
+# tells a disk to sleep in the way that lets it wake by itself at the next read, and says what the command said.
+# a SAS disk is first set so that the kernel starts it again should it turn out to need telling: a disk that stayed down would fail its reads
+stop() {
+    if sata "$1"; then
+        hdparm -y "/dev/$1" 2>&1
+        return
+    fi
+
+    restart=$(echo "/sys/block/$1/device/scsi_disk"/*/allow_restart)
+    if ! { echo 1 > "$restart"; } 2>/dev/null; then
+        echo "could not set the kernel to start it again"
+        return 1
+    fi
+
+    sg_start --readonly --pc=3 "/dev/$1" 2>&1
+}
 
 # says a thing about the pool that stays true from look to look once, and again only after it has stopped being true
 once() {
@@ -78,10 +143,10 @@ once() {
     echo "$pool: $1"
 }
 
-# a pool that is not to sleep yet waits the whole quiet time again, so a reason that lasts is said once a wait and not once a look
+# a pool that is not to sleep yet waits the whole idle time again, so a reason that lasts is said once a wait and not once a look
 hold() {
-    echo "$now" > "$dir/quiet-since"
-    echo "$pool: quiet for $(span "$quiet"), $1"
+    echo "$now" > "$dir/idle-since"
+    echo "$pool: idle for $(span "$idle"), $1"
 }
 
 look_at() {
@@ -105,12 +170,23 @@ look_at() {
     set -- $disks
     counts=$(counts_of "$@")
 
-    other=
-    for disk in "$@"; do
-        sata "$disk" || other="$other $disk"
-    done
+    # which datasets were used since the last look, to go after what the disks did. nothing is said where ZFS keeps no such counts
+    datasets=$(datasets_of "$pool")
+    touched=
+    if [ -s "$dir/datasets" ]; then
+        touched=$(echo "$datasets" | used "$dir/datasets")
+        if [ -n "$touched" ]; then touched=". datasets used: $touched"; else touched=". no dataset was read or written"; fi
+    fi
+    printf '%s' "$datasets" > "$dir/datasets"
 
-    # stopping nothing: asked to, or the pool has a disk this cannot stop and stopping the rest would only wear them
+    other=
+    if [ "$sas" != 1 ]; then
+        for disk in "$@"; do
+            sata "$disk" || other="$other $disk"
+        done
+    fi
+
+    # stopping nothing: asked to, or the pool has a disk this is not to stop and stopping the rest would only wear them
     pretend=$watch
     [ -z "$other" ] || pretend=1
 
@@ -118,34 +194,41 @@ look_at() {
     if [ "$disks" != "$(cat "$dir/disks" 2>/dev/null)" ]; then
         echo "$disks" > "$dir/disks"
         echo "$counts" > "$dir/counts"
-        echo "$now" > "$dir/quiet-since"
+        echo "$now" > "$dir/idle-since"
         echo "$now" > "$dir/awake-since"
         rm -f "$dir/asleep-since" "$dir/said"
 
         echo "$pool: watching $# spinning disks: $disks"
-        [ -z "$other" ] || echo "$pool: only watching, as these are not SATA disks and this cannot stop them yet:$other"
+        [ -z "$other" ] || echo "$pool: only watching, as these are not SATA disks and STOP_SAS is not on:$other"
         return
     fi
 
     if [ "$counts" != "$(cat "$dir/counts")" ]; then
         what=$(echo "$counts" | moved "$dir/counts")
         echo "$counts" > "$dir/counts"
-        echo "$now" > "$dir/quiet-since"
+        echo "$now" > "$dir/idle-since"
 
         if [ -e "$dir/asleep-since" ]; then
+            who=
+            if [ "$trace" = 1 ] && trace_on "$pool"; then
+                who=$(trace_said "$pool")
+                if [ -n "$who" ]; then who=". programs behind it, first first: $who"; else who=". no program was caught at it"; fi
+                trace_stop "$pool"
+            fi
+
             if [ "$pretend" = 1 ]; then woke="would have woken"; else woke=woke; fi
-            echo "$pool: $woke after $(span "$(since "$dir/asleep-since")") asleep: $what"
+            echo "$pool: $woke after $(span "$(since "$dir/asleep-since")") asleep: $what$touched$who"
 
             rm -f "$dir/asleep-since"
             echo "$now" > "$dir/awake-since"
         elif [ "$verbose" = 1 ]; then
-            echo "$pool: in use: $what"
+            echo "$pool: in use: $what$touched"
         fi
 
         return
     fi
 
-    quiet=$(since "$dir/quiet-since")
+    idle=$(since "$dir/idle-since")
 
     if [ -e "$dir/asleep-since" ]; then
         up=
@@ -155,15 +238,18 @@ look_at() {
             done
         fi
 
-        # a disk can be woken by a question that is not a read, and then waits the whole quiet time again like any other wake
+        # a disk can be woken by a question that is not a read, and then waits the whole idle time again like any other wake
         if [ -n "$up" ]; then
             echo "$pool: woke after $(span "$(since "$dir/asleep-since")") asleep with nothing read or written:$up"
 
+            [ "$trace" != 1 ] || trace_stop "$pool"
             rm -f "$dir/asleep-since"
-            echo "$now" > "$dir/quiet-since"
+            echo "$now" > "$dir/idle-since"
             echo "$now" > "$dir/awake-since"
-        elif [ "$verbose" = 1 ]; then
-            echo "$pool: asleep for $(span "$(since "$dir/asleep-since")")"
+        else
+            # what is kept of who touched the pool is only what happened since this look, as it is for the disks and the datasets
+            [ "$trace" != 1 ] || trace_clear "$pool"
+            [ "$verbose" != 1 ] || echo "$pool: asleep for $(span "$(since "$dir/asleep-since")")"
         fi
 
         return
@@ -172,19 +258,35 @@ look_at() {
     up_for=$(since "$dir/awake-since")
 
     if [ "$after" = never ]; then
-        [ "$verbose" != 1 ] || echo "$pool: quiet for $(span "$quiet"), and not put to sleep at this hour"
+        [ "$verbose" != 1 ] || echo "$pool: idle for $(span "$idle"), and not put to sleep at this hour"
         return
     fi
 
-    if [ "$quiet" -lt "$after" ]; then
-        [ "$verbose" != 1 ] || echo "$pool: quiet for $(span "$quiet") of $(span "$after")"
+    if [ "$idle" -lt "$after" ]; then
+        [ "$verbose" != 1 ] || echo "$pool: idle for $(span "$idle") of $(span "$after")"
         return
     fi
 
     if [ "$up_for" -lt "$awake" ]; then
-        [ "$verbose" != 1 ] || echo "$pool: quiet for $(span "$quiet"), awake for $(span "$up_for") of the $(span "$awake") it stays awake"
+        [ "$verbose" != 1 ] || echo "$pool: idle for $(span "$idle"), awake for $(span "$up_for") of the $(span "$awake") it stays awake"
         return
     fi
+
+    # stopping and starting is what wears a disk, so a pool that something keeps waking is in the end left awake
+    recent=$(awk -v from=$((now - 86400)) '$1 > from' "$dir/stops" 2>/dev/null)
+
+    if [ "$(printf '%s' "$recent" | grep -c '')" -ge "$most" ]; then
+        if [ ! -e "$dir/capped" ]; then
+            touch "$dir/capped"
+            echo "$pool: idle for $(span "$idle"), left awake as that would be more than the $most stops a day STOPS_A_DAY allows"
+        elif [ "$verbose" = 1 ]; then
+            echo "$pool: idle for $(span "$idle"), and at its $most stops a day"
+        fi
+
+        return
+    fi
+
+    rm -f "$dir/capped"
 
     if echo "$status" | grep -qE '^ *scan: (scrub|resilver) in progress'; then
         hold "left awake as a scrub or a rebuild is running"
@@ -201,9 +303,16 @@ look_at() {
         return
     fi
 
+    # from here the kernel notes who touches the pool, so that its wake can say who it was. said once where the kernel will not
+    if [ "$trace" = 1 ] && ! trace_start "$pool" "$@" && [ ! -e "$dir/untraced" ]; then
+        touch "$dir/untraced"
+        echo "$pool: cannot find the programs behind a wake, as this kernel will not trace"
+    fi
+
     if [ "$pretend" = 1 ]; then
         echo "$now" > "$dir/asleep-since"
-        echo "$pool: quiet for $(span "$quiet") after $(span "$up_for") awake, would put its $# disks to sleep"
+        printf '%s\n' "$recent" "$now" | grep . > "$dir/stops"
+        echo "$pool: idle for $(span "$idle") after $(span "$up_for") awake, would put its $# disks to sleep"
         return
     fi
 
@@ -212,20 +321,22 @@ look_at() {
     for disk in "$@"; do
         ! asleep "$disk" || continue
 
-        if said=$(hdparm -y "/dev/$disk" 2>&1); then
+        if said=$(stop "$disk"); then
             slept=$((slept + 1))
         else
             refused="$refused $disk ($(echo "$said" | tail -1 | sed 's/^ *//'))"
         fi
     done
 
-    # the disks that did stop stay stopped, and the next try comes after the whole quiet time, not at the next look
+    # the disks that did stop stay stopped, and the next try comes after the whole idle time, not at the next look
     if [ -n "$refused" ]; then
+        [ "$trace" != 1 ] || trace_stop "$pool"
         hold "put $slept of its $# disks to sleep, could not stop:$refused"
         return
     fi
 
     echo "$now" > "$dir/asleep-since"
+    [ "$slept" = 0 ] || printf '%s\n' "$recent" "$now" | grep . > "$dir/stops"
 
     if [ "$slept" = $# ]; then
         did="put its $# disks to sleep"
@@ -235,7 +346,7 @@ look_at() {
         did="put $slept of its $# disks to sleep, the rest were asleep already"
     fi
 
-    echo "$pool: quiet for $(span "$quiet") after $(span "$up_for") awake, $did"
+    echo "$pool: idle for $(span "$idle") after $(span "$up_for") awake, $did"
 }
 
 for pool in ${POOLS:-}; do

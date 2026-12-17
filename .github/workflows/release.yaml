@@ -29,24 +29,40 @@ jobs:
         with:
           fetch-depth: 0 # the release notes list the commits since the last tag
           persist-credentials: false
+      # building for the other architectures needs qemu to run them and a buildx builder. each is an image, and Docker Hub turns a shared
+      # runner away once its address has pulled too much, so both come from Google's mirror, and from Docker Hub only when the mirror gives nothing
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        id: qemu
+        continue-on-error: true
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.qemu.outcome == 'failure'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        continue-on-error: true
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.buildx.outcome == 'failure'
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # built for amd64 only, which is what TrueNAS runs on and what the runner is, so a plain build does.
+      # one image for every architecture in the makefile's PLATFORMS, built and pushed in one go.
       # tags as the other repos have them: v1.2.3, v1.2 and latest (the last two skipped for prereleases such as v1.2.3-rc1)
       - name: build and push the image
         env:
           IMAGE: ghcr.io/katbyte/zfs-sleep-pool-when-idle
           TAG: ${{ github.ref_name }}
         run: |
-          make docker IMAGE="$IMAGE:$TAG" GIT_VERSION="$TAG"
+          tags="$IMAGE:$TAG"
           case "$TAG" in
             *-*) echo "prerelease: only $TAG is pushed" ;;
-            *) docker tag "$IMAGE:$TAG" "$IMAGE:${TAG%.*}" && docker tag "$IMAGE:$TAG" "$IMAGE:latest" ;;
+            *) tags="$tags $IMAGE:${TAG%.*} $IMAGE:latest" ;;
           esac
-          docker push --all-tags "$IMAGE"
+          make docker-all PUSH=1 TAGS="$tags" GIT_VERSION="$TAG"
       - name: create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

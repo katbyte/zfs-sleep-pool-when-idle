@@ -1,5 +1,10 @@
 #!/bin/sh
 # Stands in for zpool on the stand-in NAS. A pool is a file under /fake/pools holding what zpool status would say of it.
+# Asking about a pool is the first thing a look does, so what a test has put off until the next look happens here, all of it before that look.
+if [ "$1" = status ] && mv /fake/next /fake/now 2>/dev/null; then
+    sh /fake/now
+fi
+
 case "$1" in
     status) cat "/fake/pools/$3" 2>/dev/null || { echo "cannot open '$3': no such pool" >&2; exit 1; } ;;
     list) ls /fake/pools ;;

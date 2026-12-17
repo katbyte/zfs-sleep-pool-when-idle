@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stands in for sg_start --readonly --pc=3 on the stand-in NAS: puts a SAS disk into standby, unless the disk is one that refuses, and every
+# disk asked is written to /var/log/sg_start.log with how it was asked.
+for disk; do :; done
+disk=${disk#/dev/}
+
+echo "$*" >> /var/log/sg_start.log
+
+if [ -e "/fake/refuses/$disk" ]; then
+    echo "START STOP UNIT command failed"
+    exit 5
+fi
+
+echo standby > "/fake/state/$disk"

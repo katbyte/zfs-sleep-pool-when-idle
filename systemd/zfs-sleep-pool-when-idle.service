@@ -1,0 +1,15 @@
+# Runs zfs-sleep-pool-when-idle straight on the machine, for one without docker. `make install` puts this and the scripts in place.
+# Its settings are in /etc/default/zfs-sleep-pool-when-idle, and `journalctl -u zfs-sleep-pool-when-idle` says what it did.
+[Unit]
+Description=Put a ZFS pool's spinning disks to sleep once the whole pool has been idle for a while
+Documentation=https://github.com/katbyte/zfs-sleep-pool-when-idle
+After=zfs.target
+
+[Service]
+EnvironmentFile=/etc/default/zfs-sleep-pool-when-idle
+Environment=ZFS_SLEEP_VERSION=@VERSION@ ZFS_SLEEP_COMMIT=@COMMIT@
+ExecStart=/bin/sh /usr/local/share/zfs-sleep-pool-when-idle/entrypoint.sh
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

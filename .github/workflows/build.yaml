@@ -7,6 +7,7 @@ on:
     types: ['opened', 'synchronize']
     paths:
       - '**.sh'
+      - 'systemd/**'
       - 'Dockerfile'
       - '.dockerignore'
       - 'makefile'
@@ -24,7 +25,33 @@ jobs:
           persist-credentials: false
       # make builds from Google's mirror of Docker Hub, which the Dockerfile names, and from Docker Hub itself when the mirror gives nothing
       - run: make docker GIT_VERSION=ci
-      # the image is only useful with the tool that steps out of the container and the three scripts in place,
+      # the image is only useful with the tool that steps out of the container and the four scripts in place,
       # and the version it reports is the one the build was given
       - name: smoke test the image
-        run: docker run --rm --entrypoint sh zfs-sleep-pool-when-idle -c 'command -v nsenter && test -s /usr/local/share/zfs-sleep-pool-when-idle.sh && test -s /usr/local/share/schedule.sh && test -s /usr/local/share/entrypoint.sh && test "$ZFS_SLEEP_VERSION" = ci'
+        run: docker run --rm --entrypoint sh zfs-sleep-pool-when-idle -c 'command -v nsenter && test -s /usr/local/share/zfs-sleep-pool-when-idle.sh && test -s /usr/local/share/schedule.sh && test -s /usr/local/share/trace.sh && test -s /usr/local/share/entrypoint.sh && test "$ZFS_SLEEP_VERSION" = ci'
+
+  # a release builds for every architecture in the makefile's PLATFORMS, so one that will not build is found here and not on the day of a release
+  every-architecture:
+    name: docker (every architecture)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # building for the other architectures needs qemu to run them and a buildx builder. each is an image, and Docker Hub turns a shared
+      # runner away once its address has pulled too much, so both come from Google's mirror, and from Docker Hub only when the mirror gives nothing
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        id: qemu
+        continue-on-error: true
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.qemu.outcome == 'failure'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        continue-on-error: true
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.buildx.outcome == 'failure'
+      - run: make docker-all GIT_VERSION=ci

@@ -1,6 +1,6 @@
 ---
 # Scans the image for known vulnerabilities in the alpine packages it carries. Two jobs so the red X on main says what to do: `release` scans
-# the last published image (what a NAS is running, so red means cut a release) and `main` scans a fresh build of this commit (what the next
+# the last published image (what people are running, so red means cut a release) and `main` scans a fresh build of this commit (what the next
 # release would ship, so red means move the base image on).
 name: Image Vulnerability Scan
 on:

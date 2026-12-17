@@ -1,6 +1,6 @@
 #!/bin/sh
-# The settings that are lengths of time, and SLEEP_SCHEDULE: which quiet time is in force on a given day at a given hour. entrypoint.sh reads this in.
-# Each of these is called as $(...), so what it sets is gone when it returns.
+# The settings that are lengths of time, and SLEEP_SCHEDULE: which idle time is in force for a pool on a given day at a given hour.
+# entrypoint.sh reads this in. Each of these is called as $(...), so what it sets is gone when it returns.
 
 # plain 08 -> 8, so the shell does not take it for octal
 plain() {
@@ -23,8 +23,8 @@ seconds_of() {
     [ "$n" -gt 0 ] && echo "$n"
 }
 
-# quiet_of 30m -> 1800, and never -> never
-quiet_of() {
+# idle_of 30m -> 1800, and never -> never
+idle_of() {
     if [ "$1" = never ]; then echo never; else seconds_of "$1"; fi
 }
 
@@ -74,15 +74,30 @@ days_of() {
     echo "$days"
 }
 
-# rule_of "mon-fri 18:00-23:00 60m" -> "12345 1080 1380 3600 mon-fri 18:00-23:00 60m": the days, from and to in minutes, the quiet time in seconds,
-# then the rule as written. days and hours may each be left out, and then mean every day and all day
+# rule_of "tank: mon-fri 18:00-23:00 60m" -> "tank 12345 1080 1380 3600 tank: mon-fri 18:00-23:00 60m": the pool, the days, from and to in
+# minutes, the idle time in seconds, then the rule as written. the pool, the days and the hours may each be left out, and then mean every pool,
+# every day and all day; a rule for every pool has - for its pool
 rule_of() {
     set -f
     # shellcheck disable=SC2086 # one part of the rule per word
     set -- $1
+
+    # a pool's name keeps its capitals, and the rest may be written in either
+    pool=-
+    case "${1:-}" in
+        *:)
+            pool=${1%:}
+            shift
+            ;;
+    esac
+
+    # shellcheck disable=SC2046 # one part of the rule per word
+    set -- $(echo "$*" | tr '[:upper:]' '[:lower:]')
     set +f
 
     rule="$*"
+    [ "$pool" = - ] || rule="$pool: $rule"
+
     days="" hours=""
     while [ $# -gt 1 ]; do
         case "$1" in
@@ -99,8 +114,8 @@ rule_of() {
         shift
     done
 
-    [ $# = 1 ] && quiet=$(quiet_of "$1") || return 1
-    echo "${days:-1234567} ${hours:-0 1440} $quiet $rule"
+    [ $# = 1 ] && [ -n "$pool" ] && idle=$(idle_of "$1") || return 1
+    echo "$pool ${days:-1234567} ${hours:-0 1440} $idle $rule"
 }
 
 # read_schedule "<SLEEP_SCHEDULE>" -> a line from rule_of for each rule, in the order written. rules are set apart by ; or a new line.
@@ -109,22 +124,23 @@ read_schedule() {
     echo "$1" | tr ';' '\n' | while read -r rule; do
         [ -n "$rule" ] || continue
 
-        if ! rule_of "$(echo "$rule" | tr '[:upper:]' '[:lower:]')"; then
+        if ! rule_of "$rule"; then
             echo "$rule" >&2
             exit 1
         fi
     done
 }
 
-# wait_at "<lines from read_schedule>" <SLEEP_AFTER in seconds> <day, where 1 is monday> <HHMM> -> the quiet time in force then, followed by the
-# rule that set it when one did. the first rule that covers the moment wins. hours that run past midnight belong to the day they started on:
-# fri 22:00-06:00 ends on saturday morning
+# wait_at "<lines from read_schedule>" <SLEEP_AFTER in seconds> <day, where 1 is monday> <HHMM> <pool> -> the idle time in force for that pool
+# then, followed by the rule that set it when one did. the first rule that covers the pool and the moment wins. hours that run past midnight
+# belong to the day they started on: fri 22:00-06:00 ends on saturday morning
 wait_at() {
     minute=$(($(plain "${4%??}") * 60 + $(plain "${4#??}")))
     yesterday=$((($3 + 5) % 7 + 1))
 
-    found=$(echo "$1" | while read -r days from to quiet rule; do
-        [ -n "$days" ] || continue
+    found=$(echo "$1" | while read -r pool days from to idle rule; do
+        [ -n "$pool" ] || continue
+        [ "$pool" = - ] || [ "$pool" = "$5" ] || continue
 
         today=no started=no
         case "$days" in *"$3"*) today=yes ;; esac
@@ -136,7 +152,7 @@ wait_at() {
             { [ "$today" = yes ] && [ "$minute" -ge "$from" ]; } || { [ "$started" = yes ] && [ "$minute" -lt "$to" ]; } || continue
         fi
 
-        echo "$quiet $rule"
+        echo "$idle $rule"
         break
     done)
 
