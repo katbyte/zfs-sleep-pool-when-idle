@@ -30,7 +30,7 @@ trace_start() (
     echo "$disks" > "$at/events/block/block_bio_queue/filter" && echo 1 > "$at/events/block/block_bio_queue/enable" || exit 1
 
     # who asks ZFS for data it has to read from a disk, and who has ZFS change something, each for this pool only. ZFS keeps a pool's name
-    # first in what it knows of the pool, and a dataset keeps its pool second: so it has been from ZFS 2.1 to 2.3. where the kernel or ZFS
+    # first in what it knows of the pool, and a dataset keeps its pool second: so it has been from ZFS 2.1 to 2.4. where the kernel or ZFS
     # will not have these two, the disks are still watched
     word=$(($(getconf LONG_BIT 2>/dev/null || echo 64) / 8))
     grep -q '^p:zfs_sleep/missed ' "$tracing/kprobe_events" || echo "p:zfs_sleep/missed zio_read pool=+0(\$arg2):string" >> "$tracing/kprobe_events"
