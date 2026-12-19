@@ -54,17 +54,26 @@ counts_of() {
     done
 }
 
-# what has been read and written since the counts kept in a file, given the counts now: "12 reads and 0 writes on sda sdb; 3 reads and 1 write on sdc"
+# what has been read and written since the counts kept in a file, given the counts now: "12 reads and 0 writes on sda sdb; 3 reads and 1 write on sdc".
+# disks with more than three different counts between them are added up, so a big pool's line stays short: "9000 reads and 40 writes on all 57
+# disks", or "on 9 of the 57 disks: sda sdb ..."
 moved() {
-    awk 'NR == FNR { reads[$1] = $2; writes[$1] = $3; next }
+    awk 'function counted(r, w) { return r (r == 1 ? " read" : " reads") " and " w (w == 1 ? " write" : " writes") }
+        NR == FNR { reads[$1] = $2; writes[$1] = $3; next }
         {
+            all++
             r = $2 - reads[$1]; w = $3 - writes[$1]
             if (!r && !w) next
-            what = r (r == 1 ? " read" : " reads") " and " w (w == 1 ? " write" : " writes")
+
+            used++; names = names " " $1; rs += r; ws += w
+            what = counted(r, w)
             if (!(what in who)) order[++n] = what
             who[what] = who[what] " " $1
         }
-        END { for (i = 1; i <= n; i++) printf "%s%s on%s", (i > 1 ? "; " : ""), order[i], who[order[i]] }' "$1" -
+        END {
+            if (n > 3) { printf "%s on %s", counted(rs, ws), (used == all ? "all " all " disks" : used " of the " all " disks:" names); exit }
+            for (i = 1; i <= n; i++) printf "%s%s on%s", (i > 1 ? "; " : ""), order[i], who[order[i]]
+        }' "$1" -
 }
 
 # how often each dataset of a pool has been read and written since it was mounted, a line a dataset: "410 22 tank/media". these count what

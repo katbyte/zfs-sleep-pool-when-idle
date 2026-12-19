@@ -76,7 +76,7 @@ trace_end() (
 
 # trace_said <pool>: who touched the pool since it was last cleared, the first of them first, each once: "smbd (pid 4121: /usr/sbin/smbd
 # --foreground) asked for data that was not in memory; zfs (pid 9001) changed something". ZFS does its own reading and writing of the disks,
-# so its own threads are left out, unless they are all there is to say
+# so its own threads are left out, unless they are all there is to say. the kernel forgets the name of a program that is long gone
 trace_said() (
     at=$(trace_at "$1")
     [ -r "$at/trace" ] || exit 0
@@ -89,12 +89,16 @@ trace_said() (
             name = substr($0, 1, RSTART - 1); sub(/^ +/, "", name)
             pid = substr($0, RSTART + 1); sub(/ .*/, "", pid)
             what = ""
+
+            # a read or a write of a disk carries the name at its end as well
+            if (name == "<...>" && match($0, /\[[^]]+\]$/)) name = substr($0, RSTART + 1, RLENGTH - 2)
+            if (name == "<...>") name = "a program that has gone"
+            if (name ~ /^(z_|zthr|txg_|dp_|arc_|spa_|l2arc|dbu_|zvol|mmp|vdev_)/) { if (own == "") own = name; next }
         }
         / missed: / { what = "asked for data that was not in memory" }
         / changed: / { what = "changed something" }
         match($0, / block_bio_queue: [0-9]+,[0-9]+ [A-Z]+ /) {
             how = substr($0, RSTART, RLENGTH); sub(/^.*[0-9] /, "", how)
-            if (name ~ /^(z_|zthr|txg_|dp_|arc_|spa_|l2arc|dbu_|zvol|mmp)/) { if (own == "") own = name; next }
             if (how ~ /^R/) what = "read a disk directly"
             if (how ~ /^W/) what = "wrote to a disk directly"
         }

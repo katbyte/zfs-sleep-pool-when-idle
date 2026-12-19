@@ -89,10 +89,14 @@ case "$what" in
 
             if [ "$2" = login ]; then
                 printf '       asyncio_0-4194998 [003] ..... 12345.678901: missed: (zio_read+0x0/0x150 [zfs]) pool="%s"\n' "$1"
+                printf '        txg_sync-1650    [001] ..... 12345.679000: missed: (zio_read+0x0/0x150 [zfs]) pool="%s"\n' "$1"
+                printf '       vdev_open-1702    [001] ..... 12345.679900: block_bio_queue: 8,16 R 512 + 8 [vdev_open]\n'
                 printf '      z_rd_int_1-1701    [001] ..... 12345.679950: block_bio_queue: 8,16 R 12345678 + 8 [z_rd_int_1]\n'
                 printf '       asyncio_0-4194998 [003] ..... 12345.688901: missed: (zio_read+0x0/0x150 [zfs]) pool="%s"\n' "$1"
                 printf '   (udev-worker)-1       [000] ..... 12345.700000: block_bio_queue: 8,32 RA 2048 + 8 [(udev-worker)]\n'
                 printf '     my-backup-2-4194999 [002] ..... 12345.900000: changed: (dmu_tx_create+0x0/0x60 [zfs]) pool="%s"\n' "$1"
+                printf '           <...>-4194997 [002] ..... 12345.910000: block_bio_queue: 8,16 R 4096 + 8 [blkid]\n'
+                printf '           <...>-4194996 [002] ..... 12345.920000: changed: (dmu_tx_create+0x0/0x60 [zfs]) pool="%s"\n' "$1"
                 printf '        txg_sync-1650    [001] ..... 12346.100000: block_bio_queue: 8,16 WS 999 + 8 [txg_sync]\n'
             else
                 printf '      z_rd_int_1-1701    [001] ..... 12345.679950: block_bio_queue: 8,16 R 12345678 + 8 [z_rd_int_1]\n'

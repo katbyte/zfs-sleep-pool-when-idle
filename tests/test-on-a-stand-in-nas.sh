@@ -400,6 +400,36 @@ test_settings() {
     finish
 }
 
+# a big pool whose disks were each read a different amount: the wake adds them up
+test_a_big_pool() {
+    nas reset
+    for disk in sda sdb sdc sdd sde sdf; do nas disk $disk spinning; done
+    nas pool tank sda sdb sdc sdd sde sdf
+    start
+
+    check "a big pool: is put to sleep" said ' put its 6 disks to sleep$'
+    nas next io 10 1 sda
+    nas next io 20 2 sdb
+    nas next io 30 3 sdc
+    nas next io 40 4 sdd
+    nas next io 50 5 sde
+    nas next io 60 6 sdf
+    check "a big pool: disks read different amounts are added up" said ' tank: woke after [0-9]+ s asleep: 210 reads and 21 writes on all 6 disks$'
+
+    check "a big pool: sleeps again" said ' put its 6 disks to sleep$' 2
+    nas next io 10 0 sda
+    nas next io 20 0 sdb
+    nas next io 30 0 sdc
+    nas next io 40 0 sdd
+    check "a big pool: and when only some were read, they are named" said ' tank: woke after [0-9]+ s asleep: 100 reads and 0 writes on 4 of the 6 disks: sda sdb sdc sdd$'
+
+    check "a big pool: sleeps a third time" said ' put 4 of its 6 disks to sleep, the rest were asleep already$'
+    nas next io 12 0 sda sdb sdc sdd sde
+    nas next io 3 1 sdf
+    check "a big pool: a few different amounts are still said disk by disk" said ' tank: woke after [0-9]+ s asleep: 12 reads and 0 writes on sda sdb sdc sdd sde; 3 reads and 1 write on sdf$'
+    finish
+}
+
 # a pool that something keeps waking is in the end left awake
 test_stops_a_day() {
     tank
@@ -437,7 +467,7 @@ test_programs() {
 
     nas next trace tank login
     nas next io 12 0 sda sdb
-    check "programs: the wake names them, first first and each once, with ZFS's own threads left out and a running one named in full" said ' tank: woke after [0-9]+ s asleep: 12 reads and 0 writes on sda sdb\. programs behind it, first first: asyncio_0 \(pid 4194998\) asked for data that was not in memory; \(udev-worker\) \(pid 1: sleep infinity\) read a disk directly; my-backup-2 \(pid 4194999\) changed something$'
+    check "programs: the wake names them, first first and each once, with ZFS's own threads left out and a running one named in full" said ' tank: woke after [0-9]+ s asleep: 12 reads and 0 writes on sda sdb\. programs behind it, first first: asyncio_0 \(pid 4194998\) asked for data that was not in memory; \(udev-worker\) \(pid 1: sleep infinity\) read a disk directly; my-backup-2 \(pid 4194999\) changed something; blkid \(pid 4194997\) read a disk directly; a program that has gone \(pid 4194996\) changed something$'
     check "programs: once awake the kernel is no longer asked" test "$(docker exec "$nas" cat $at/tracing_on $at/events/block/block_bio_queue/enable $at/events/zfs_sleep/missed/enable | tr '\n' ' ')" = "0 0 0 "
 
     check "programs: it sleeps again" said ' put its 2 disks to sleep$' 2
@@ -604,6 +634,9 @@ test_schedule_in_force
 
 echo "a time for each pool"
 test_a_time_for_each_pool
+
+echo "a big pool"
+test_a_big_pool
 
 echo "the most stops in a day"
 test_stops_a_day
