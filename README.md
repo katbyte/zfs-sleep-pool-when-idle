@@ -14,6 +14,12 @@ It runs on any Linux machine with ZFS, and the image comes for amd64, arm64, arm
 
 It starts with `WATCH_ONLY` on, which logs what it would do and stops no disk. Run it that way for a day, read the log, then set it to `false`.
 
+Every image is signed with cosign and carries a record of how it was built. To check it:
+
+```bash
+gh attestation verify oci://ghcr.io/katbyte/zfs-sleep-pool-when-idle:latest --repo katbyte/zfs-sleep-pool-when-idle
+```
+
 ## What it does
 
 Every minute it looks at how much each spinning disk in the pool has read and written. Once none has read or written anything for `SLEEP_AFTER`, it tells them all to sleep. A disk wakes by itself at the next read.
